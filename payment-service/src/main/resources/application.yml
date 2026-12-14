@@ -1,0 +1,40 @@
+server:
+  port: 8081
+
+spring:
+  application:
+    name: payment-service
+  datasource:
+    url: jdbc:postgresql://localhost:5432/siren_payment
+    username: siren
+    password: siren
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  data:
+    redis:
+      host: localhost
+      port: 6379
+  rabbitmq:
+    host: localhost
+    port: 5672
+    username: guest
+    password: guest
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+payment:
+  capture:
+    # Platform fee rate in basis points (1 bps = 0.01%) applied on capture.
+    # 0 until the actual fee policy is decided; see UseCaseConfig.
+    platform-fee-rate-bps: 0
+  simulator:
+    # SimulatedAcquirerGateway stands in for a real card network/VAN until one
+    # exists. Amount (minor units) that triggers a simulated decline — override
+    # per deployment to a value with no realistic meaning for that merchant base.
+    decline-test-amount: 9999999
