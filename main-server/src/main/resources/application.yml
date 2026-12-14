@@ -1,0 +1,39 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: main-server
+
+payment-service:
+  base-url: http://localhost:8081
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+resilience4j:
+  circuitbreaker:
+    instances:
+      payment-service:
+        sliding-window-size: 20
+        minimum-number-of-calls: 10
+        failure-rate-threshold: 50
+        # A slow-but-responding payment-service never counts as a failure on failure-rate alone;
+        # these catch that case so the circuit still opens instead of letting the bulkhead fill up
+        # with calls stuck for up to ~9s (3s WebClient timeout x 3 retry attempts) each.
+        slow-call-duration-threshold: 2s
+        slow-call-rate-threshold: 50
+        wait-duration-in-open-state: 10s
+        permitted-number-of-calls-in-half-open-state: 5
+  bulkhead:
+    instances:
+      payment-service:
+        max-concurrent-calls: 20
+  retry:
+    instances:
+      payment-service:
+        max-attempts: 3
+        wait-duration: 200ms
