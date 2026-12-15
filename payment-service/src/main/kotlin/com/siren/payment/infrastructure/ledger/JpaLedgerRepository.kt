@@ -12,6 +12,7 @@ import com.siren.payment.domain.LedgerTransactionType
 import com.siren.payment.domain.Money
 import com.siren.payment.domain.PaymentId
 import org.springframework.stereotype.Repository
+import java.time.Instant
 
 @Repository
 class JpaLedgerRepository(
@@ -23,21 +24,39 @@ class JpaLedgerRepository(
         jpaRepository.save(
             LedgerTransactionEntity(
                 paymentId = transaction.paymentId.value,
+                merchantId = transaction.merchantId,
                 type = transaction.type,
                 entries = objectMapper.writeValueAsString(transaction.entries.map(::toDto)),
                 recordedAt = transaction.recordedAt,
+                settledAt = transaction.settledAt,
             ),
         )
     }
 
     override fun findByPaymentIdAndType(paymentId: PaymentId, type: LedgerTransactionType): LedgerTransaction? {
         val entity = jpaRepository.findByPaymentIdAndType(paymentId.value, type) ?: return null
+        return toDomain(entity)
+    }
+
+    override fun findUnsettledTransactions(merchantId: String, asOf: Instant): List<LedgerTransaction> =
+        jpaRepository.findByMerchantIdAndSettledAtIsNullAndRecordedAtLessThanEqual(merchantId, asOf).map(::toDomain)
+
+    override fun markSettled(paymentId: PaymentId, type: LedgerTransactionType, settledAt: Instant) {
+        jpaRepository.markSettled(paymentId.value, type, settledAt)
+    }
+
+    override fun findMerchantIdsWithUnsettledTransactions(asOf: Instant): List<String> =
+        jpaRepository.findDistinctMerchantIdsWithUnsettledTransactions(asOf)
+
+    private fun toDomain(entity: LedgerTransactionEntity): LedgerTransaction {
         val entries: List<LedgerEntryDto> = objectMapper.readValue(entity.entries)
         return LedgerTransaction(
             paymentId = PaymentId(entity.paymentId),
+            merchantId = entity.merchantId,
             type = entity.type,
             entries = entries.map(::toDomain),
             recordedAt = entity.recordedAt,
+            settledAt = entity.settledAt,
         )
     }
 

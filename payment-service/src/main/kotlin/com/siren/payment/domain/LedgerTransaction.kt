@@ -31,9 +31,11 @@ data class LedgerEntry(
  */
 data class LedgerTransaction(
     val paymentId: PaymentId,
+    val merchantId: String,
     val type: LedgerTransactionType,
     val entries: List<LedgerEntry>,
     val recordedAt: Instant,
+    val settledAt: Instant? = null,
 ) {
     init {
         require(entries.isNotEmpty()) { "a ledger transaction must have at least one entry" }
@@ -64,7 +66,7 @@ data class LedgerTransaction(
          * since [LedgerEntry] refuses to represent a no-op, zero-amount
          * movement.
          */
-        fun forCapture(paymentId: PaymentId, amount: Money, platformFee: Money, recordedAt: Instant): LedgerTransaction {
+        fun forCapture(paymentId: PaymentId, merchantId: String, amount: Money, platformFee: Money, recordedAt: Instant): LedgerTransaction {
             val merchantShare = amount - platformFee
 
             val entries = buildList {
@@ -77,7 +79,7 @@ data class LedgerTransaction(
                 }
             }
 
-            return LedgerTransaction(paymentId = paymentId, type = LedgerTransactionType.CAPTURE, entries = entries, recordedAt = recordedAt)
+            return LedgerTransaction(paymentId = paymentId, merchantId = merchantId, type = LedgerTransactionType.CAPTURE, entries = entries, recordedAt = recordedAt)
         }
 
         /** Exactly reverses [capture]'s entries; flipping every direction keeps the result balanced for free. */
@@ -87,12 +89,68 @@ data class LedgerTransaction(
             }
             return LedgerTransaction(
                 paymentId = capture.paymentId,
+                merchantId = capture.merchantId,
                 type = LedgerTransactionType.REFUND,
                 entries = capture.entries.map { it.copy(direction = it.direction.opposite()) },
                 recordedAt = recordedAt,
             )
         }
+
+        /**
+         * The net amount still owed to a merchant across [transactions]: the sum of every
+         * MERCHANT_PAYABLE CREDIT (from captures) minus every MERCHANT_PAYABLE DEBIT (from
+         * refunds reversing an earlier capture). The one place a settlement run computes this,
+         * so a merchant's payout total can never be calculated two different ways.
+         *
+         * A transaction with no MERCHANT_PAYABLE entry at all (e.g. a 100%-fee capture)
+         * contributes zero, same as if it were excluded entirely — callers do not need to
+         * filter for that case themselves.
+         *
+         * [Money] can never be negative, so a net that turns out negative — a merchant
+         * refunded, in a later settlement period, more than they had still pending (the
+         * original capture having already been settled and paid out) — cannot be returned
+         * as a `Money`. [NetMerchantPayable.Overpaid] carries that case explicitly instead
+         * of letting [Money]'s own invariant throw: the caller decides what "the merchant
+         * owes the platform back" means (here, leaving the debt unsettled so it nets
+         * against the merchant's next capture), not this function.
+         */
+        fun netMerchantPayable(transactions: List<LedgerTransaction>): NetMerchantPayable {
+            require(transactions.isNotEmpty()) { "netMerchantPayable requires at least one transaction" }
+
+            val currencies = transactions.flatMap { it.entries }.map { it.amount.currency }.toSet()
+            require(currencies.size == 1) {
+                "settling a merchant requires every transaction to share one currency, found: $currencies"
+            }
+            val currency = currencies.first()
+
+            val merchantPayableEntries = transactions.flatMap { it.entries }
+                .filter { it.account == LedgerAccount.MERCHANT_PAYABLE }
+
+            val creditTotal = merchantPayableEntries.filter { it.direction == EntryDirection.CREDIT }
+                .sumOf { it.amount.minorUnits }
+            val debitTotal = merchantPayableEntries.filter { it.direction == EntryDirection.DEBIT }
+                .sumOf { it.amount.minorUnits }
+
+            val net = creditTotal - debitTotal
+            return when {
+                net > 0 -> NetMerchantPayable.Payable(Money(net, currency))
+                net == 0L -> NetMerchantPayable.Settled
+                else -> NetMerchantPayable.Overpaid(Money(-net, currency))
+            }
+        }
     }
+}
+
+/** The three possible outcomes of [LedgerTransaction.netMerchantPayable]. */
+sealed interface NetMerchantPayable {
+    /** There is a positive balance still owed to the merchant. */
+    data class Payable(val amount: Money) : NetMerchantPayable
+
+    /** Credits and debits cancel out exactly — nothing owed either way. */
+    data object Settled : NetMerchantPayable
+
+    /** The merchant was refunded more than they had pending; they owe the platform [owed] back. */
+    data class Overpaid(val owed: Money) : NetMerchantPayable
 }
 
 private fun EntryDirection.opposite(): EntryDirection = when (this) {
