@@ -52,6 +52,7 @@ class JpaLedgerRepositoryIntegrationTest {
     private val now = Instant.parse("2026-01-01T00:00:00Z")
 
     private fun uniquePaymentId(): PaymentId = PaymentId("pay_${UUID.randomUUID()}")
+    private fun uniqueMerchantId(): String = "merchant_${UUID.randomUUID()}"
 
     @Test
     fun `returns null when no capture transaction is on record for a payment`() {
@@ -61,7 +62,7 @@ class JpaLedgerRepositoryIntegrationTest {
     @Test
     fun `saves a capture transaction and finds it back with entries intact`() {
         val paymentId = uniquePaymentId()
-        val capture = LedgerTransaction.forCapture(paymentId, Money(10_000, Currency.KRW), Money(300, Currency.KRW), now)
+        val capture = LedgerTransaction.forCapture(paymentId, uniqueMerchantId(), Money(10_000, Currency.KRW), Money(300, Currency.KRW), now)
 
         repository.save(capture)
 
@@ -72,7 +73,7 @@ class JpaLedgerRepositoryIntegrationTest {
     @Test
     fun `distinguishes a capture from a refund for the same payment`() {
         val paymentId = uniquePaymentId()
-        val capture = LedgerTransaction.forCapture(paymentId, Money(10_000, Currency.KRW), Money(300, Currency.KRW), now)
+        val capture = LedgerTransaction.forCapture(paymentId, uniqueMerchantId(), Money(10_000, Currency.KRW), Money(300, Currency.KRW), now)
         val refund = LedgerTransaction.forRefund(capture, now)
 
         repository.save(capture)
@@ -85,12 +86,75 @@ class JpaLedgerRepositoryIntegrationTest {
     @Test
     fun `fails loudly instead of silently picking one row if more than one ever matches`() {
         val paymentId = uniquePaymentId()
-        val first = LedgerTransaction.forCapture(paymentId, Money(10_000, Currency.KRW), Money(300, Currency.KRW), now)
-        val second = LedgerTransaction.forCapture(paymentId, Money(20_000, Currency.KRW), Money(600, Currency.KRW), now)
+        val merchantId = uniqueMerchantId()
+        val first = LedgerTransaction.forCapture(paymentId, merchantId, Money(10_000, Currency.KRW), Money(300, Currency.KRW), now)
+        val second = LedgerTransaction.forCapture(paymentId, merchantId, Money(20_000, Currency.KRW), Money(600, Currency.KRW), now)
         repository.save(first)
         repository.save(second)
 
         assertThatThrownBy { repository.findByPaymentIdAndType(paymentId, LedgerTransactionType.CAPTURE) }
             .isInstanceOf(IncorrectResultSizeDataAccessException::class.java)
+    }
+
+    @Test
+    fun `findUnsettledTransactions returns only transactions for the merchant that are not yet settled`() {
+        val merchantId = uniqueMerchantId()
+        val otherMerchantId = uniqueMerchantId()
+        val unsettled = LedgerTransaction.forCapture(uniquePaymentId(), merchantId, Money(10_000, Currency.KRW), Money(300, Currency.KRW), now)
+        val forOtherMerchant = LedgerTransaction.forCapture(uniquePaymentId(), otherMerchantId, Money(5_000, Currency.KRW), Money(0, Currency.KRW), now)
+        repository.save(unsettled)
+        repository.save(forOtherMerchant)
+
+        val result = repository.findUnsettledTransactions(merchantId, now)
+
+        assertThat(result).hasSize(1)
+        assertThat(result.single().merchantId).isEqualTo(merchantId)
+    }
+
+    @Test
+    fun `findUnsettledTransactions excludes transactions recorded after the asOf cutoff`() {
+        val merchantId = uniqueMerchantId()
+        val tooLate = LedgerTransaction.forCapture(uniquePaymentId(), merchantId, Money(10_000, Currency.KRW), Money(300, Currency.KRW), now.plusSeconds(60))
+        repository.save(tooLate)
+
+        val result = repository.findUnsettledTransactions(merchantId, now)
+
+        assertThat(result).isEmpty()
+    }
+
+    @Test
+    fun `markSettled excludes a transaction from future unsettled lookups`() {
+        val merchantId = uniqueMerchantId()
+        val paymentId = uniquePaymentId()
+        val capture = LedgerTransaction.forCapture(paymentId, merchantId, Money(10_000, Currency.KRW), Money(300, Currency.KRW), now)
+        repository.save(capture)
+
+        repository.markSettled(paymentId, LedgerTransactionType.CAPTURE, now)
+
+        assertThat(repository.findUnsettledTransactions(merchantId, now)).isEmpty()
+    }
+
+    @Test
+    fun `findMerchantIdsWithUnsettledTransactions lists distinct merchants with at least one unsettled transaction`() {
+        val merchantId = uniqueMerchantId()
+        val firstPayment = uniquePaymentId()
+        val secondPayment = uniquePaymentId()
+        repository.save(LedgerTransaction.forCapture(firstPayment, merchantId, Money(10_000, Currency.KRW), Money(300, Currency.KRW), now))
+        repository.save(LedgerTransaction.forCapture(secondPayment, merchantId, Money(5_000, Currency.KRW), Money(0, Currency.KRW), now))
+
+        val result = repository.findMerchantIdsWithUnsettledTransactions(now)
+
+        assertThat(result).contains(merchantId)
+        assertThat(result.count { it == merchantId }).isEqualTo(1)
+    }
+
+    @Test
+    fun `findMerchantIdsWithUnsettledTransactions omits a merchant once every transaction is settled`() {
+        val merchantId = uniqueMerchantId()
+        val paymentId = uniquePaymentId()
+        repository.save(LedgerTransaction.forCapture(paymentId, merchantId, Money(10_000, Currency.KRW), Money(300, Currency.KRW), now))
+        repository.markSettled(paymentId, LedgerTransactionType.CAPTURE, now)
+
+        assertThat(repository.findMerchantIdsWithUnsettledTransactions(now)).doesNotContain(merchantId)
     }
 }

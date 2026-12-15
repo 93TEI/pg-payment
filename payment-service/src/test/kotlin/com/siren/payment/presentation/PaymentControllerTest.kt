@@ -198,6 +198,17 @@ private class WebFakeLedgerRepository : LedgerRepository {
     override fun save(transaction: LedgerTransaction) { store.add(transaction) }
     override fun findByPaymentIdAndType(paymentId: PaymentId, type: LedgerTransactionType): LedgerTransaction? =
         store.lastOrNull { it.paymentId == paymentId && it.type == type }
+
+    override fun findUnsettledTransactions(merchantId: String, asOf: Instant): List<LedgerTransaction> =
+        store.filter { it.merchantId == merchantId && it.settledAt == null && !it.recordedAt.isAfter(asOf) }
+
+    override fun markSettled(paymentId: PaymentId, type: LedgerTransactionType, settledAt: Instant) {
+        val index = store.indexOfLast { it.paymentId == paymentId && it.type == type }
+        if (index >= 0) store[index] = store[index].copy(settledAt = settledAt)
+    }
+
+    override fun findMerchantIdsWithUnsettledTransactions(asOf: Instant): List<String> =
+        store.filter { it.settledAt == null && !it.recordedAt.isAfter(asOf) }.map { it.merchantId }.distinct()
 }
 
 private class WebFakeOutboxRepository : OutboxRepository {

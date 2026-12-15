@@ -52,7 +52,7 @@ class CapturePaymentUseCase(
     private fun doCapture(payment: Payment): CapturePaymentResult {
         val captured = payment.capture()
         val fee = platformFeeCalculator(captured.amount)
-        val ledgerTransaction = LedgerTransaction.forCapture(captured.id, captured.amount, fee, now())
+        val ledgerTransaction = LedgerTransaction.forCapture(captured.id, captured.merchantId, captured.amount, fee, now())
 
         transactionRunner.runInNewTransaction {
             paymentRepository.save(captured)

@@ -12,9 +12,14 @@ import com.siren.payment.application.LedgerRepository
 import com.siren.payment.application.OutboxRepository
 import com.siren.payment.application.PaymentAuthorizationOutcomeCodec
 import com.siren.payment.application.PaymentRepository
+import com.siren.payment.application.PayoutGateway
+import com.siren.payment.application.RunSettlementBatchUseCase
+import com.siren.payment.application.SettleMerchantUseCase
+import com.siren.payment.application.SettlementRepository
 import com.siren.payment.application.TransactionRunner
 import com.siren.payment.domain.Money
 import com.siren.payment.domain.PaymentId
+import com.siren.payment.domain.SettlementId
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
@@ -75,4 +80,26 @@ class UseCaseConfig {
         transactionRunner: TransactionRunner,
         distributedLock: DistributedLock,
     ): CancelPaymentUseCase = CancelPaymentUseCase(paymentRepository, ledgerRepository, transactionRunner, distributedLock)
+
+    @Bean
+    fun settleMerchantUseCase(
+        ledgerRepository: LedgerRepository,
+        settlementRepository: SettlementRepository,
+        outboxRepository: OutboxRepository,
+        transactionRunner: TransactionRunner,
+        payoutGateway: PayoutGateway,
+    ): SettleMerchantUseCase = SettleMerchantUseCase(
+        ledgerRepository,
+        settlementRepository,
+        outboxRepository,
+        transactionRunner,
+        payoutGateway,
+        { SettlementId("settle_${UUID.randomUUID()}") },
+    )
+
+    @Bean
+    fun runSettlementBatchUseCase(
+        ledgerRepository: LedgerRepository,
+        settleMerchantUseCase: SettleMerchantUseCase,
+    ): RunSettlementBatchUseCase = RunSettlementBatchUseCase(ledgerRepository, settleMerchantUseCase)
 }

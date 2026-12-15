@@ -38,7 +38,7 @@ class CancelPaymentUseCaseTest {
     fun `refunds a captured payment by reversing its original capture transaction`() {
         val payment = Payment.request(PaymentId("pay_1"), "merchant-1", Money(10_000, Currency.KRW)).authorize().capture()
         paymentRepository.save(payment)
-        val capture = LedgerTransaction.forCapture(payment.id, payment.amount, Money(300, Currency.KRW), fixedNow)
+        val capture = LedgerTransaction.forCapture(payment.id, payment.merchantId, payment.amount, Money(300, Currency.KRW), fixedNow)
         ledgerRepository.save(capture)
 
         val result = useCase().handle(payment.id)
@@ -112,6 +112,17 @@ private class CancelFakeLedgerRepository : LedgerRepository {
     override fun save(transaction: LedgerTransaction) { savedTransactions.add(transaction) }
     override fun findByPaymentIdAndType(paymentId: PaymentId, type: LedgerTransactionType): LedgerTransaction? =
         savedTransactions.lastOrNull { it.paymentId == paymentId && it.type == type }
+
+    override fun findUnsettledTransactions(merchantId: String, asOf: Instant): List<LedgerTransaction> =
+        savedTransactions.filter { it.merchantId == merchantId && it.settledAt == null && !it.recordedAt.isAfter(asOf) }
+
+    override fun markSettled(paymentId: PaymentId, type: LedgerTransactionType, settledAt: Instant) {
+        val index = savedTransactions.indexOfLast { it.paymentId == paymentId && it.type == type }
+        if (index >= 0) savedTransactions[index] = savedTransactions[index].copy(settledAt = settledAt)
+    }
+
+    override fun findMerchantIdsWithUnsettledTransactions(asOf: Instant): List<String> =
+        savedTransactions.filter { it.settledAt == null && !it.recordedAt.isAfter(asOf) }.map { it.merchantId }.distinct()
 }
 
 private class CancelFakeTransactionRunner : TransactionRunner {
